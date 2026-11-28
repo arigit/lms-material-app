@@ -1638,8 +1638,12 @@ public class LmsBrowseHelper {
     }
 
     public List<MediaBrowserCompat.MediaItem> search(String query) {
+        long start = SystemClock.elapsedRealtime();
         ensureLabelsLoaded();
         List<MediaBrowserCompat.MediaItem> items = new ArrayList<>();
+        int artists = -1;
+        int albums = -1;
+        int tracks = -1;
         try {
             String artistsGroup = getLabel("ARTISTS");
             String albumsGroup = getLabel("ALBUMS");
@@ -1653,6 +1657,7 @@ public class LmsBrowseHelper {
             artistParams.add("tags:s");
             addLibraryParam(artistParams);
             JSONObject artistResp = rpc.sendMessageSync("", artistParams.toArray(new String[0]), TIMEOUT_MS);
+            int before = items.size();
             if (null!=artistResp) {
                 JSONObject result = artistResp.optJSONObject("result");
                 if (null!=result) {
@@ -1667,6 +1672,7 @@ public class LmsBrowseHelper {
                         }
                     }
                 }
+                artists = items.size() - before;
             }
 
             List<String> albumParams = new ArrayList<>();
@@ -1677,6 +1683,7 @@ public class LmsBrowseHelper {
             albumParams.add("tags:ajlsy");
             addLibraryParam(albumParams);
             JSONObject albumResp = rpc.sendMessageSync("", albumParams.toArray(new String[0]), TIMEOUT_MS);
+            before = items.size();
             if (null!=albumResp) {
                 JSONObject result = albumResp.optJSONObject("result");
                 if (null!=result) {
@@ -1696,6 +1703,7 @@ public class LmsBrowseHelper {
                         }
                     }
                 }
+                albums = items.size() - before;
             }
 
             List<String> trackParams = new ArrayList<>();
@@ -1706,6 +1714,7 @@ public class LmsBrowseHelper {
             trackParams.add("tags:adlsy");
             addLibraryParam(trackParams);
             JSONObject trackResp = rpc.sendMessageSync("", trackParams.toArray(new String[0]), TIMEOUT_MS);
+            before = items.size();
             if (null!=trackResp) {
                 JSONObject result = trackResp.optJSONObject("result");
                 if (null!=result) {
@@ -1733,10 +1742,14 @@ public class LmsBrowseHelper {
                         }
                     }
                 }
+                tracks = items.size() - before;
             }
         } catch (Exception e) {
             Utils.error("Failed to search", e);
         }
+        // -1 = no answer from LMS for that query.
+        Utils.debug("Search \"" + query + "\": " + artists + " artists, " + albums + " albums, " + tracks
+                + " tracks in " + (SystemClock.elapsedRealtime() - start) + " ms");
         return items;
     }
 

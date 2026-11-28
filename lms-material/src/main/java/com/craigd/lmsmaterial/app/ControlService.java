@@ -456,11 +456,13 @@ public class ControlService extends MediaBrowserServiceCompat {
 
     @Override
     public void onSearch(@NonNull String query, Bundle extras, @NonNull Result<List<MediaBrowserCompat.MediaItem>> result) {
+        Utils.debug("Search from " + getCurrentBrowserInfo().getPackageName() + ": \"" + query + "\"");
         result.detach();
         getBrowseExecutor().execute(() -> {
             try {
                 List<MediaBrowserCompat.MediaItem> items = getBrowseHelper().search(query);
                 result.sendResult(items);
+                Utils.debug("Search results sent: " + items.size() + " items");
             } catch (Exception e) {
                 Utils.error("Failed to search: " + query, e);
                 result.sendResult(Collections.emptyList());
@@ -726,7 +728,7 @@ public class ControlService extends MediaBrowserServiceCompat {
 
                 @Override
                 public void onPlayFromSearch(String query, Bundle extras) {
-                    Utils.debug("playFromSearch: " + query);
+                    Utils.debug("playFromSearch: \"" + query + "\"" + (null==extras ? "" : " " + extras.keySet()) + ", from " + controllerName());
                     if (Utils.isEmpty(query)) {
                         playOnPlayer(() -> sendCommand(PLAY_COMMAND));
                         return;
@@ -739,11 +741,12 @@ public class ControlService extends MediaBrowserServiceCompat {
                         switchOnForPlay(request, () -> {
                             for (MediaBrowserCompat.MediaItem item : results) {
                                 if (item.isPlayable() && getBrowseHelper().playMediaId(item.getMediaId())) {
+                                    Utils.debug("Playing search result " + item.getMediaId() + " (" + item.getDescription().getTitle() + ")");
                                     playbackRequested();
                                     return;
                                 }
                             }
-                            Utils.debug("No playable search result for: " + query);
+                            Utils.debug("No playable search result for: \"" + query + "\" (" + results.size() + " results)");
                         });
                     });
                 }
