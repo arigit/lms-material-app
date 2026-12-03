@@ -1125,6 +1125,9 @@ public class ControlService extends MediaBrowserServiceCompat {
         if (key.equals(publishedKey) && Math.abs(playbackState.getPosition() - expected) < POSITION_DRIFT_MS) {
             return;
         }
+        Utils.debug("Now Playing: " + lastStatus.title + ", " + Utils.timeStr(playbackState.getPosition()) + "/" +
+                Utils.timeStr(lastStatus.duration) + ", " + lastStatus.mode +
+                (key.equals(publishedKey) ? " (position drifted " + (playbackState.getPosition() - expected) + " ms)" : ""));
         publishedKey = key;
         publishedPosition = playbackState.getPosition();
         publishedSpeed = playbackState.getPlaybackSpeed();
