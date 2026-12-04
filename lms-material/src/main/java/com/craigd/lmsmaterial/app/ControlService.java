@@ -183,6 +183,9 @@ public class ControlService extends MediaBrowserServiceCompat {
     private final Messenger messenger = new Messenger(new IncomingHandler(this));
     private LmsBrowseHelper browseHelper;
     private ExecutorService browseExecutor;
+    // Car connection state reads: not on the browse executor, where a slow request (e.g. the car resume's status
+    // read) would hold up seeing the car disconnect.
+    private ExecutorService carStateExecutor;
     private String currentCoverUrl;
     private Bitmap currentCoverBitmap;
     private Bitmap fallbackBitmap;
@@ -487,6 +490,13 @@ public class ControlService extends MediaBrowserServiceCompat {
             browseExecutor = Executors.newSingleThreadExecutor();
         }
         return browseExecutor;
+    }
+
+    private synchronized ExecutorService getCarStateExecutor() {
+        if (null==carStateExecutor) {
+            carStateExecutor = Executors.newSingleThreadExecutor();
+        }
+        return carStateExecutor;
     }
 
     private synchronized void resetBrowseHelper() {
@@ -1317,6 +1327,10 @@ public class ControlService extends MediaBrowserServiceCompat {
         if (null!=browseExecutor) {
             browseExecutor.shutdownNow();
             browseExecutor = null;
+        }
+        if (null!=carStateExecutor) {
+            carStateExecutor.shutdownNow();
+            carStateExecutor = null;
         }
         cancelPlayerAvailabilityCheck();
         handler.removeCallbacks(autoPlayerCheck);
@@ -2150,7 +2164,7 @@ public class ControlService extends MediaBrowserServiceCompat {
     }
 
     private void checkCarConnection() {
-        getBrowseExecutor().execute(() -> {
+        getCarStateExecutor().execute(() -> {
             int type = -1;
             try (Cursor cursor = getContentResolver().query(CAR_CONNECTION_URI, new String[]{CAR_CONNECTION_STATE}, null, null, null)) {
                 if (null!=cursor && cursor.moveToFirst()) {
