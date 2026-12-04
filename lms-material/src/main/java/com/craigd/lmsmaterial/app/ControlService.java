@@ -267,6 +267,10 @@ public class ControlService extends MediaBrowserServiceCompat {
     // what the driver had to do by hand.
     private final StuckTrack stuckTrack = new StuckTrack();
     private final Runnable stuckCheck = () -> requestActiveStatus("still at the end of the track");
+    // With the car connected: a player LMS reports as playing whose position doesn't move (see StalledPlay) is sent
+    // a seek to its position, so LMS streams the track again.
+    private final StalledPlay stalledPlay = new StalledPlay();
+    private final Runnable stalledCheck = () -> requestActiveStatus("position not moving");
     // Position saved when Power switched the active player off, if LMS is set to pause it then. A Squeezelite
     // player disconnects when switched off, so LMS stops it and forgets the position: seek back once it plays again.
     private String resumePlayer;
@@ -569,6 +573,7 @@ public class ControlService extends MediaBrowserServiceCompat {
         }
         playingStatusPlayer = playing ? status.id : null;
         checkStuckTrack(playing ? status : null);
+        checkStalledPlay(playing ? status : null);
         if (!playing || status.duration <= 0) {
             handler.removeCallbacks(staleTimeCheck);
             handler.removeCallbacks(trackEndCheck);
@@ -609,6 +614,32 @@ public class ControlService extends MediaBrowserServiceCompat {
         long wait = stuckTrack.msUntilCheck(now);
         if (wait >= 0) {
             handler.postDelayed(stuckCheck, wait + 100);
+        }
+    }
+
+    // Main thread, from scheduleStatusChecks: null when the active player isn't playing. Pushes are skipped: only
+    // reads count (see StalledPlay).
+    private void checkStalledPlay(PlayerStatus status) {
+        if (null!=status && status.pushed && carConnected) {
+            return;
+        }
+        handler.removeCallbacks(stalledCheck);
+        long now = SystemClock.elapsedRealtime();
+        if (null==status || !carConnected) {
+            stalledPlay.check(null, 0, -1, false, 0, 0, now);
+            return;
+        }
+        if (stalledPlay.check(status.id, status.trackId, status.playlistIndex, true, status.time, status.duration,
+                now)) {
+            Utils.warn("Playing but not moving at " + Utils.timeStr(status.time) + " (" + status.title + ", index " +
+                    status.playlistIndex + ") for " + stalledPlay.stalledFor(now) / 1000 +
+                    " s, seeking there so LMS streams it again");
+            sendCommand(new String[]{"time", String.valueOf(status.time / 1000.0)});
+            return;
+        }
+        long wait = stalledPlay.msUntilCheck(now);
+        if (wait >= 0) {
+            handler.postDelayed(stalledCheck, wait + 100);
         }
     }
 
