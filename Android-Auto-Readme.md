@@ -36,6 +36,8 @@ Once installed, the LMS-Material-App shows as "Lyrion" in your phone's app list;
 
 Squeezelite is the app that actually plays the music on your phone (and, through Android Auto, in the car). The Lyrion App is the controller: you browse your library and control playback with it, and it starts and stops Squeezelite when needed.
 
+With the settings recommended below, the two apps feel like one: you only ever open the Lyrion App, which starts Squeezelite when needed; Squeezelite runs in the background without a notification of its own; only the Lyrion App shows up in Android Auto and in the phone's media controls; earbud buttons work, and playback pauses when the earbuds disconnect, instead of continuing on the phone's speaker.
+
 ### VPN Tunneling
 
 Your smartphone will need connectivity to your LMS server so that the Lyrion App can connect to it and get your music streamed to your phone while away from home. The simplest and most secure way to do this is a light VPN solution; the setup for this is out of scope of this guide but here are two pointers:
@@ -101,10 +103,12 @@ In the App Settings section enter the **Application** settings page
 - Auto-start player: `ON`
 - Add menu entry to start player: `ON`
 - Stop player when Quit: `OFF`
+- Show notification: `Full`
+  - the Lyrion App's notification gives you the playback controls on the phone (and the lock screen); it's the only notification you'll see, as Squeezelite's is turned off (see below)
 - Android Auto:
   - Tab Order:
     - the first tab in the list will be shown first each time; I use: Albums
-  - When an album is selected: `show tracks`
+  - When an album is selected: `Show tracks, play from the selected track`
   - Show Rediscover Albums list: `ON` if the Rediscover Releases plugin is installed on your server
   - Ignore the car's play on connect: `ON`
   - Resume after reconnecting: `ON`
@@ -135,9 +139,13 @@ In the App Settings section enter the **Application** settings page
 - Start player when android auto connects: `OFF`
   - (Lyrion app will manage start/stop of Squeezelite App while in-car)
 - Stop player on disconnect: `OFF`
+- Pause when the audio output disconnects: `ON`
+  - when your earbuds or headphones disconnect (e.g. back in their case), playback pauses instead of continuing on the phone's speaker
 - Android Auto:
-  - Pause on android auto disconnect: `ON`
-  - Pause player when android auto connects: `OFF`
+  - Pause player when Android Auto disconnects: `ON`
+
+### Squeezelite's notification (Android settings)
+Squeezelite doesn't need its own notification: the Lyrion App's notification controls playback. To turn it off, go to the phone's Settings → Apps → Squeezelite → Notifications and switch them off (or tap "Don't allow" when Squeezelite asks for the permission). Squeezelite keeps playing in the background without it.
 
 
 ### Settings in your Lyrion LMS Server, Player Section
