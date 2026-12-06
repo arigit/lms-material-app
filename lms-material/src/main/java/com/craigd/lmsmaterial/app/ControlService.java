@@ -287,6 +287,9 @@ public class ControlService extends MediaBrowserServiceCompat {
     private volatile CarResume carResumeSentFor; // the car resume that sent a play (not set for a player already playing)
     private volatile CarResumeRace carResumeRace; // the checks after such a disconnect, null when none are running
     private final ReconnectStop reconnectStop = new ReconnectStop(); // guarded by this
+    private final PlayerReconnectWait playerReconnectWait = new PlayerReconnectWait();
+    private final Runnable carResumeReconnectCheck = this::checkCarResumeReconnect;
+    private boolean carResumeWaitLogged;
     private volatile long pauseSentAt; // elapsedRealtime of the last pause sent to LMS from here
     private volatile long powerOffSentAt; // ... and of the last Power off
     private boolean carResumeChecking;
@@ -1057,6 +1060,14 @@ public class ControlService extends MediaBrowserServiceCompat {
 
     private void networkConnectivityChanged() {
         Utils.debug("");
+        PlayerStatus last;
+        synchronized (this) {
+            last = lastStatus;
+        }
+        // Only the phone's own player loses its connection to LMS with the phone's network
+        String localPlayer = prefs.getString(PlayerAvailability.LOCAL_PLAYER_ID_KEY, null);
+        playerReconnectWait.networkChanged(null!=last && null!=localPlayer && localPlayer.equals(last.id) ? last : null,
+                SystemClock.elapsedRealtime());
         resetBrowseHelper();
         if (Utils.isNetworkConnected(this)) {
             cometClient.setPlayer(MainActivity.activePlayer);
@@ -2087,6 +2098,65 @@ public class ControlService extends MediaBrowserServiceCompat {
         checkCarResume(false);
     }
 
+    private static final long CAR_RESUME_RECONNECT_POLL_MS = 2000;
+
+    // Car 2026-12-06 11:18 (and 12-04 07:51): the phone left home WiFi for the car's adapter 7 s before the connect,
+    // the resume's play went to the player's dead connection, which LMS still showed, and was lost: "playing" in
+    // silence. So the resume (whether started by a status or by a play, e.g. Android Auto's at connect) waits until
+    // LMS shows the player connected again; checkCarResumeReconnect tries again. Main thread.
+    private boolean waitForReconnect(CarResume resume) {
+        PlayerStatus status;
+        synchronized (this) {
+            status = lastStatus;
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean waited = carResumeWaitLogged;
+        long wait = playerReconnectWait.remaining(resume.player, null!=status && resume.player.equals(status.id)
+                ? status.ipPort : null, now);
+        if (wait > 0) {
+            if (!waited) {
+                Utils.debug("Waiting up to " + (wait / 1000) + " s for " + resume.player +
+                        " to reconnect after the network change before resuming");
+                carResumeWaitLogged = true;
+            }
+            handler.removeCallbacks(carResumeReconnectCheck);
+            handler.postDelayed(carResumeReconnectCheck, Math.min(wait, CAR_RESUME_RECONNECT_POLL_MS));
+            return true;
+        }
+        handler.removeCallbacks(carResumeReconnectCheck);
+        if (waited) {
+            carResumeWaitLogged = false;
+            Utils.debug(playerReconnectWait.reconnected()
+                    ? "Resuming: " + resume.player + " is connected again, at " + status.ipPort
+                    : "Resuming: " + resume.player + " didn't reconnect in time");
+        }
+        return false;
+    }
+
+    // While a car resume waits for the player to reconnect: read its status (the new connection may not be pushed),
+    // and resume anyway once the wait is over.
+    private void checkCarResumeReconnect() {
+        CarResume resume = carResume;
+        if (null==resume) {
+            carResumeWaitLogged = false;
+            return;
+        }
+        PlayerStatus last;
+        synchronized (this) {
+            last = lastStatus;
+        }
+        if (playerReconnectWait.waitingFor(resume.player, SystemClock.elapsedRealtime())) {
+            if (null!=cometClient) {
+                cometClient.getPlayerStatus(resume.player);
+            }
+            handler.postDelayed(carResumeReconnectCheck, CAR_RESUME_RECONNECT_POLL_MS);
+        } else if (carResumePlay) {
+            checkCarResume(false); // a play is waiting: resume now, whatever the status
+        } else {
+            carResumeStatus(last);
+        }
+    }
+
     // Play from the saved position if the player is where the car left it: the same track current at the same
     // queue index, and not played on past the saved position (a restarted player is at 0:00). If it moved on
     // since, nothing is resumed (and play, a play from a controller during the check, just plays).
@@ -2097,7 +2167,7 @@ public class ControlService extends MediaBrowserServiceCompat {
             // A Pause before this counts no more: the latest request is to play (or nothing yet).
             carResumeCancels = playRequests.cancelCount();
         }
-        if (null==resume || carResumeChecking) {
+        if (null==resume || carResumeChecking || waitForReconnect(resume)) {
             return;
         }
         carResumeChecking = true;
@@ -2189,6 +2259,8 @@ public class ControlService extends MediaBrowserServiceCompat {
     private void clearCarResumeState() {
         carResume = null;
         carResumePlay = false;
+        carResumeWaitLogged = false;
+        handler.removeCallbacks(carResumeReconnectCheck);
     }
 
     // Main thread only; play is run on the main thread.
