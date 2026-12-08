@@ -289,6 +289,22 @@ public class ControlService extends MediaBrowserServiceCompat {
     private final ReconnectStop reconnectStop = new ReconnectStop(); // guarded by this
     private final PlayerReconnectWait playerReconnectWait = new PlayerReconnectWait();
     private final Runnable carResumeReconnectCheck = this::checkCarResumeReconnect;
+    // The last address at which LMS showed the phone's player while the phone had it (see PlayerReconnectWait.isStale)
+    private static final String LOCAL_PLAYER_PHONE_IP_KEY = "local_player_phone_ip";
+    private String phoneHostChecked;
+    // Car 2026-12-07 07:48: Now Playing showed playing 25 s before anything was heard. See AudibleCheck.
+    private final AudibleCheck audibleCheck = new AudibleCheck();
+    private static final long AUDIBLE_READ_MS = 1000;
+    private final Runnable audibleRead = this::readUntilAudible;
+    // A resume seek held back because LMS shows the end of the track: how long LMS has shown it (see
+    // checkResumePosition).
+    private long resumeAtEndSince;
+    private static final long RESUME_AT_END_MS = 3000;
+    private final Runnable resumeEndCheck = () -> {
+        if (null!=cometClient && null!=resumePlayer) {
+            cometClient.getPlayerStatus(resumePlayer);
+        }
+    };
     private boolean carResumeWaitLogged;
     private volatile long pauseSentAt; // elapsedRealtime of the last pause sent to LMS from here
     private volatile long powerOffSentAt; // ... and of the last Power off
@@ -1089,6 +1105,15 @@ public class ControlService extends MediaBrowserServiceCompat {
             playingSeenAt = SystemClock.elapsedRealtime();
         }
         checkStoppedWhilePaused(status);
+        rememberPhoneHost(status);
+        if (null!=status) {
+            String audible = audibleCheck.status(status.id, status.mode, status.trackId, status.time, status.duration,
+                    SystemClock.elapsedRealtime());
+            if (null!=audible) {
+                Utils.debug("Showing " + status.id + " as " + status.mode + ": " + audible + " (" +
+                        Utils.timeStr(status.time) + ")");
+            }
+        }
         CarResumeRace race = carResumeRace;
         if (null!=race && null!=status && race.playerId.equals(status.id) && null!=status.mode &&
                 !"play".equals(status.mode)) {
@@ -1139,6 +1164,9 @@ public class ControlService extends MediaBrowserServiceCompat {
         }
         int state = "play".equals(lastStatus.mode) ? PlaybackStateCompat.STATE_PLAYING :
                 ("pause".equals(lastStatus.mode) ? PlaybackStateCompat.STATE_PAUSED : PlaybackStateCompat.STATE_STOPPED);
+        if (audibleCheck.active(lastStatus.id, SystemClock.elapsedRealtime())) {
+            state = PlaybackStateCompat.STATE_BUFFERING; // not heard yet (see AudibleCheck)
+        }
         PlaybackStateCompat playbackState = playbackStateBuilder(state, displayTime(lastStatus),
                 PlaybackStateCompat.STATE_PLAYING==state ? 1.0f : 0f).build();
 
@@ -1193,6 +1221,7 @@ public class ControlService extends MediaBrowserServiceCompat {
         }
         Utils.debug("Now Playing: " + lastStatus.title + ", " + Utils.timeStr(playbackState.getPosition()) + "/" +
                 Utils.timeStr(lastStatus.duration) + ", " + lastStatus.mode +
+                (PlaybackStateCompat.STATE_BUFFERING==state ? " (shown as buffering)" : "") +
                 (key.equals(publishedKey) ? " (position drifted " + (playbackState.getPosition() - expected) + " ms)" : ""));
         publishedKey = key;
         publishedPosition = playbackState.getPosition();
@@ -1380,12 +1409,14 @@ public class ControlService extends MediaBrowserServiceCompat {
         }
         if (PAUSE_COMMAND == command) {
             pauseSentAt = SystemClock.elapsedRealtime();
+            audibleCheck.stop();
         } else if (PLAY_COMMAND == command || NEXT_COMMAND == command || PREV_COMMAND == command ||
                 POWER_ON_COMMAND == command || "time".equals(command[0]) ||
                 ("playlist".equals(command[0]) && "index".equals(command[1]))) {
             endCarResumeRace(carResumeRace, "playback started from here");
         }
         if (POWER_OFF_COMMAND == command) {
+            audibleCheck.stop();
             powerOffSentAt = SystemClock.elapsedRealtime();
         }
         rpc.sendMessage(MainActivity.activePlayer, command);
@@ -1549,6 +1580,7 @@ public class ControlService extends MediaBrowserServiceCompat {
     // A new play for the active player, taken when it arrives. Main thread only.
     private PlayRequests.Request newPlayRequest() {
         endCarResumeRace(carResumeRace, "a play arrived");
+        audibleCheck.stop();
         return playRequests.next(MainActivity.activePlayer);
     }
 
@@ -1755,6 +1787,7 @@ public class ControlService extends MediaBrowserServiceCompat {
         resumePlayer = playerId;
         resumeTrackId = trackId;
         resumeTime = time;
+        resumeAtEndSince = 0;
     }
 
     // LMS can't seek a stopped player, so until it plays again show the saved position rather than 0:00.
@@ -1792,14 +1825,29 @@ public class ControlService extends MediaBrowserServiceCompat {
             if (status.duration > 0 && status.time >= status.duration - StuckTrack.AT_END_MS &&
                     resumeTime < status.duration - StuckTrack.AT_END_MS) {
                 // Right after a (re)start LMS can report the end of the track until the player's first status:
-                // that would skip the seek. Wait for the next one.
-                return;
+                // that would skip the seek. Wait for the next one, but not for ever: car 2026-12-07 07:48, a play
+                // lost on a dead connection left LMS at the end of the track, "playing" in silence, and only the
+                // seek, 25 s later, made it stream again.
+                long now = SystemClock.elapsedRealtime();
+                if (0==resumeAtEndSince) {
+                    resumeAtEndSince = now;
+                }
+                if (now - resumeAtEndSince < RESUME_AT_END_MS) {
+                    handler.removeCallbacks(resumeEndCheck);
+                    handler.postDelayed(resumeEndCheck, RESUME_AT_END_MS - (now - resumeAtEndSince) + 100);
+                    return;
+                }
+                Utils.debug("LMS still shows the end of the track " + (now - resumeAtEndSince) / 1000 +
+                        " s after the resume: seeking now");
             }
             if (0!=pauseSentAt && SystemClock.elapsedRealtime() - pauseSentAt < PAUSE_STATUS_STALE_MS) {
                 Utils.debug("Paused just now, not seeking to " + Utils.timeStr(resumeTime) + " yet");
                 return;
             }
-            if (status.time < resumeTime - RESUME_TOLERANCE_MS) {
+            resumeAtEndSince = 0;
+            handler.removeCallbacks(resumeEndCheck);
+            if (status.time < resumeTime - RESUME_TOLERANCE_MS ||
+                    (status.duration > 0 && status.time >= status.duration - StuckTrack.AT_END_MS)) {
                 Utils.debug("Resuming " + status.id + " at " + Utils.timeStr(resumeTime));
                 if (null!=carResumeSeeking && carResumeSeeking==carResumeSentFor) {
                     carResumeSent(carResumeSeeking); // the seek after the resume's own play
@@ -2116,8 +2164,9 @@ public class ControlService extends MediaBrowserServiceCompat {
         if (wait > 0) {
             if (!waited) {
                 Utils.debug("Waiting up to " + (wait / 1000) + " s for " + resume.player +
-                        " to reconnect after the network change before resuming");
+                        " to reconnect before resuming");
                 carResumeWaitLogged = true;
+                startAudibleCheck(resume.player, false);
             }
             handler.removeCallbacks(carResumeReconnectCheck);
             handler.postDelayed(carResumeReconnectCheck, Math.min(wait, CAR_RESUME_RECONNECT_POLL_MS));
@@ -2177,6 +2226,7 @@ public class ControlService extends MediaBrowserServiceCompat {
             int current = -1;
             long currentTrack = 0;
             long time = 0;
+            String ip = null;
             try {
                 if (null==rpc) {
                     rpc = new JsonRpc(getApplicationContext());
@@ -2191,6 +2241,7 @@ public class ControlService extends MediaBrowserServiceCompat {
                     JSONArray loop = result.optJSONArray("playlist_loop");
                     JSONObject track = null==loop ? null : loop.optJSONObject(0);
                     currentTrack = null==track ? 0 : track.optLong("id", 0);
+                    ip = result.optString("player_ip", "");
                 }
             } catch (Exception e) {
                 Utils.debug("Failed to read the status: " + e.getMessage());
@@ -2200,11 +2251,13 @@ public class ControlService extends MediaBrowserServiceCompat {
             int currentIndex = current;
             long trackId = currentTrack;
             long position = time;
-            handler.post(() -> carResumeChecked(resume, read, isPlaying, currentIndex, trackId, position));
+            String ipPort = Utils.isEmpty(ip) ? null : ip;
+            handler.post(() -> carResumeChecked(resume, read, isPlaying, currentIndex, trackId, position, ipPort));
         });
     }
 
-    private void carResumeChecked(CarResume resume, boolean ok, boolean playing, int current, long trackId, long time) {
+    private void carResumeChecked(CarResume resume, boolean ok, boolean playing, int current, long trackId, long time,
+                                  String ipPort) {
         carResumeChecking = false;
         boolean play = carResumePlay;
         carResumePlay = false;
@@ -2233,7 +2286,11 @@ public class ControlService extends MediaBrowserServiceCompat {
             }
             return;
         }
+        if (waitForStaleConnection(resume, ipPort)) {
+            return;
+        }
         clearCarResume("playing from " + Utils.timeStr(resume.time));
+        startAudibleCheck(resume.player, true);
         // Seeked to once it plays.
         saveResumePosition(resume.player, resume.trackId, resume.time);
         synchronized (this) {
@@ -2257,10 +2314,74 @@ public class ControlService extends MediaBrowserServiceCompat {
     }
 
     private void clearCarResumeState() {
+        audibleCheck.stop();
         carResume = null;
         carResumePlay = false;
         carResumeWaitLogged = false;
         handler.removeCallbacks(carResumeReconnectCheck);
+    }
+
+    // Car 2026-12-07 07:48: Android Auto started this app as the car connected, 6 s after the phone had left home
+    // WiFi, so it saw no network change and didn't wait (see waitForReconnect): LMS still showed the phone's player on
+    // its home WiFi address, the play went to that dead connection, silence for 25 s. So a connection at an address
+    // this phone had but no longer has is waited out the same way. Main thread.
+    private boolean waitForStaleConnection(CarResume resume, String ipPort) {
+        String localPlayer = prefs.getString(PlayerAvailability.LOCAL_PLAYER_ID_KEY, null);
+        if (!resume.player.equals(localPlayer) || !PlayerReconnectWait.isStale(ipPort,
+                prefs.getString(LOCAL_PLAYER_PHONE_IP_KEY, null), MainActivity.getLocalIpAddresses()) ||
+                !playerReconnectWait.staleConnection(resume.player, ipPort, SystemClock.elapsedRealtime())) {
+            return false;
+        }
+        Utils.debug("LMS shows " + resume.player + " at " + ipPort + ", an address this phone no longer has");
+        carResumePlay = true; // resumed once it reconnects or the wait is over (checkCarResumeReconnect)
+        if (!waitForReconnect(resume)) {
+            checkCarResume(false);
+        }
+        return true;
+    }
+
+    // Remember the address at which LMS shows the phone's player while the phone has it (see
+    // PlayerReconnectWait.isStale). Any thread.
+    private void rememberPhoneHost(PlayerStatus status) {
+        if (null==status || null==status.ipPort) {
+            return;
+        }
+        String host = PlayerReconnectWait.host(status.ipPort);
+        if (host.equals(phoneHostChecked) ||
+                !status.id.equals(prefs.getString(PlayerAvailability.LOCAL_PLAYER_ID_KEY, null))) {
+            return;
+        }
+        phoneHostChecked = host;
+        if (MainActivity.getLocalIpAddresses().contains(host) &&
+                !host.equals(prefs.getString(LOCAL_PLAYER_PHONE_IP_KEY, null))) {
+            Utils.debug("LMS shows " + status.id + " at this phone's address " + host);
+            prefs.edit().putString(LOCAL_PLAYER_PHONE_IP_KEY, host).apply();
+        }
+    }
+
+    // Show buffering until the player is heard (see AudibleCheck), reading its status meanwhile. Main thread.
+    private void startAudibleCheck(String player, boolean played) {
+        audibleCheck.start(player, played, SystemClock.elapsedRealtime());
+        handler.removeCallbacks(audibleRead);
+        handler.postDelayed(audibleRead, AUDIBLE_READ_MS);
+        updateMediaSession();
+    }
+
+    private void readUntilAudible() {
+        String player = MainActivity.activePlayer;
+        long now = SystemClock.elapsedRealtime();
+        long running = audibleCheck.runningFor(now);
+        if (!Utils.isEmpty(player) && audibleCheck.active(player, now)) {
+            if (null!=cometClient) {
+                cometClient.getPlayerStatus(player);
+            }
+            handler.postDelayed(audibleRead, AUDIBLE_READ_MS);
+            return;
+        }
+        if (running >= AudibleCheck.MAX_MS) {
+            Utils.debug("Showing LMS's state: no movement heard of in " + (running / 1000) + " s");
+        }
+        updateMediaSession();
     }
 
     // Main thread only; play is run on the main thread.
@@ -2387,6 +2508,7 @@ public class ControlService extends MediaBrowserServiceCompat {
                         lastAutoConnect = 0; // the debounce is only for repeats within one connection
                         // A play still waiting for the player app would now start on the phone's speaker.
                         cancelPendingPlay("car disconnected");
+                        audibleCheck.stop();
                         boolean dropped = dropCarResumeSeek();
                         if (!dropped && carResumeSentJustNow()) {
                             dropped = keepCarResumeState();
@@ -2451,7 +2573,9 @@ public class ControlService extends MediaBrowserServiceCompat {
 
         // The player app is only started when "Auto start player" is enabled, as on app start.
         autoPlayerStarted = prefs.getBoolean(SettingsActivity.AUTO_START_PLAYER_APP_PREF_KEY, false) &&
-                new LocalPlayer(prefs, getApplicationContext()).start(true);
+                new LocalPlayer(prefs, getApplicationContext()).start(true,
+                        prefs.getBoolean(SettingsActivity.RESUME_ON_CONNECT_PREF_KEY, false) &&
+                                prefs.contains(CAR_RESUME_STATE_PREF_KEY));
         if (null!=restrictedPlayer()) {
             // Only the default player may be used - the availability check waits for that one. It is switched on
             // (and its app restarted if it doesn't connect) only if the player app was started here.
