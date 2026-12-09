@@ -57,8 +57,11 @@ public class AudibleCheckTest {
         assertNull(check.status("phone", "stop", TRACK, 0, DURATION, 2000));
         assertTrue(check.active("phone", 2000));
         check.start("phone", true, 5000); // the play is sent
-        assertEquals("paused", check.status("phone", "pause", TRACK, 100000, DURATION, 6000));
-        assertFalse(check.active("phone", 6000));
+        // the answer to a read sent before the play, 270 ms after it
+        assertNull(check.status("phone", "pause", TRACK, 100000, DURATION, 5270));
+        assertTrue(check.active("phone", 5270));
+        assertEquals("paused", check.status("phone", "pause", TRACK, 100000, DURATION, 5000 + AudibleCheck.PAUSE_AFTER_PLAY_MS));
+        assertFalse(check.active("phone", 7000));
     }
 
     @Test

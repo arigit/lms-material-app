@@ -22,6 +22,8 @@ final class AudibleCheck {
     static final long MOVED_MS = 500;
     static final long SLACK_MS = 1500;
     static final long MAX_MS = 30000;
+    // A pause status this soon after the play can answer a status read sent before it: not taken as a pause.
+    static final long PAUSE_AFTER_PLAY_MS = 2000;
 
     private String player;
     private long startedAt;
@@ -71,7 +73,7 @@ final class AudibleCheck {
         if (null==player || !player.equals(playerId)) {
             return null;
         }
-        if (playSent && "pause".equals(mode)) {
+        if (playSent && "pause".equals(mode) && now - startedAt >= PAUSE_AFTER_PLAY_MS) {
             player = null;
             return "paused";
         }
