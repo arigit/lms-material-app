@@ -1825,9 +1825,13 @@ public class ControlService extends MediaBrowserServiceCompat {
             if (status.duration > 0 && status.time >= status.duration - StuckTrack.AT_END_MS &&
                     resumeTime < status.duration - StuckTrack.AT_END_MS) {
                 // Right after a (re)start LMS can report the end of the track until the player's first status:
-                // that would skip the seek. Wait for the next one, but not for ever: car 2026-12-07 07:48, a play
-                // lost on a dead connection left LMS at the end of the track, "playing" in silence, and only the
-                // seek, 25 s later, made it stream again.
+                // that would skip the seek. Wait for the next one, but for the car resume's seek not for ever: car
+                // 2026-12-07 07:48, a play lost on a dead connection left LMS at the end of the track, "playing" in
+                // silence, and only the seek, 25 s later, made it stream again. That only happens to the car resume
+                // (a play right after a network change); Power off and ReconnectStop positions keep waiting.
+                if (null==carResumeSeeking) {
+                    return;
+                }
                 long now = SystemClock.elapsedRealtime();
                 if (0==resumeAtEndSince) {
                     resumeAtEndSince = now;
